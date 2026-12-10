@@ -4,7 +4,6 @@ set -euo pipefail
 BACKEND_URL="${BACKEND_URL:-http://localhost:3001}"
 STAMP_UTC="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
 DEMO_NAME="demo-$(date -u +%Y%m%d-%H%M%S)"
-OUT_FILE="evidence/verification/sentry-demo-check.md"
 
 echo "[1/4] Backend health check"
 curl -fsS "$BACKEND_URL/api/health" >/tmp/sentry-health.json
@@ -45,44 +44,15 @@ if [[ -z "$EVENT_ID" ]]; then
   exit 1
 fi
 
-echo "[4/4] Write verification artifact -> $OUT_FILE"
-cat >"$OUT_FILE" <<EOF
-# Sentry Demo Check
+echo "[4/4] Find it in Sentry"
+cat <<EOF
 
 Timestamp (UTC): $STAMP_UTC
-Backend URL: $BACKEND_URL
-Demo Name: $DEMO_NAME
+Demo name:       $DEMO_NAME
+Event ID:        $EVENT_ID
+Correlation ID:  $CORRELATION_ID
 
-## Backend Sentry Environment
-
-\`\`\`text
-$ENV_SUMMARY
-\`\`\`
-
-## Endpoint Call
-
-POST /api/scenarios/sentry-demo
-
-Response code: $HTTP_CODE
-
-\`\`\`json
-$BODY
-\`\`\`
-
-## How To Verify In Sentry UI
-
-1. Open project \`signal-lab\`.
-2. Set time range to \`Last 1 hour\` (or 24h).
-3. Remove \`is:unresolved\` filter if present.
-4. Search by one of these values:
-- event ID: \`$EVENT_ID\`
-- correlation ID: \`$CORRELATION_ID\`
-5. Open matched event/issue and take screenshot for proof.
-
-## Notes
-
-- This endpoint sets a unique fingerprint for each run to avoid issue grouping confusion.
-- If event appears with delay, wait 10-30 seconds and refresh Sentry.
+In Sentry, open the project, set the time range to the last hour,
+clear the "is:unresolved" filter and search for the event or correlation ID.
+Each demo event has its own fingerprint, so it is never grouped with others.
 EOF
-
-echo "Done. Verification file created: $OUT_FILE"

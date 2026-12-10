@@ -1,173 +1,159 @@
 # Signal Lab
 
-Signal Lab is an observability playground where UI-triggered scenarios generate metrics, logs, and errors you can verify in Prometheus, Grafana, Loki, and Sentry.
+A small full-stack system built to make observability tangible. Click a button, and the request shows up as a database row, a Prometheus series, a structured log line in Loki and, when it fails, a Sentry event with the same correlation id. Grafana puts the metrics and logs on one screen.
 
-## Stack
+The repository also ships a **Claude Code project layer**: rules, skills, commands, subagents and hooks that let an AI coding agent extend the system without breaking its signal contract, plus an orchestrator that turns a spec into small tasks executed mostly by a small model.
 
-- Frontend: Next.js (App Router), shadcn-style UI components, Tailwind CSS, TanStack Query, React Hook Form
-- Backend: NestJS (TypeScript strict)
-- Data: PostgreSQL 16 + Prisma
-- Observability: Prometheus, Grafana, Loki, Sentry
-- Infra: Docker Compose (single-command startup)
+![Stack](https://img.shields.io/badge/Next.js-14-black) ![NestJS](https://img.shields.io/badge/NestJS-10-e0234e) ![Prisma](https://img.shields.io/badge/Prisma-7-2d3748) ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-336791) ![Prometheus](https://img.shields.io/badge/Prometheus-e6522c) ![Grafana](https://img.shields.io/badge/Grafana%20%2B%20Loki-f46800) ![Sentry](https://img.shields.io/badge/Sentry-362d59)
 
-## Repository Layout
+## Architecture
 
-```text
-Signal-Lab/
-├── apps/
-│   ├── frontend/
-│   └── backend/
-├── prisma/
-├── monitoring/
-├── .cursor/
-├── prds/
-├── docker-compose.yml
-└── README.md
+```mermaid
+flowchart LR
+    UI["Next.js UI<br/>RHF + TanStack Query"] -->|POST /api/scenarios/run| API["NestJS API"]
+    API --> DB[(PostgreSQL<br/>Prisma)]
+    API -->|/metrics| PROM[Prometheus]
+    API -->|JSON log file| PT[Promtail] --> LOKI[Loki]
+    API -->|exceptions| SENTRY[Sentry]
+    PROM --> GRAF[Grafana]
+    LOKI --> GRAF
+    UI -. /grafana proxy .-> GRAF
 ```
 
-## Prerequisites
+| Service | Port | Purpose |
+|---|---|---|
+| frontend | 3000 | Scenario runner, run history, links to every signal |
+| backend | 3001 | API, Swagger at `/api/docs`, metrics at `/metrics` |
+| postgres | 5432 | `ScenarioRun` history |
+| prometheus | 9090 | Scrapes the backend every 5 s |
+| grafana | 3100 | Provisioned datasources and dashboard, served under `/grafana` |
+| loki + promtail | - | Log storage and shipping |
 
-- Docker Desktop 4.x+ with Compose support
-- Git
+## Quick start
 
-## Quick Start
+Requires Docker with Compose v2.
 
 ```bash
-cp .env.example .env
+cp .env.example .env          # optionally set SENTRY_DSN
 docker compose up -d --build
 ```
 
-Wait until all containers are healthy/ready, then open:
+Then open:
 
 - App: http://localhost:3000
-- Backend Health: http://localhost:3001/api/health
+- Grafana: http://localhost:3100/grafana/ (`admin` / `admin`), dashboard **Signal Lab Dashboard**
 - Swagger: http://localhost:3001/api/docs
-- Prometheus: http://localhost:9090
-- Grafana: http://localhost:3100
-- Grafana via app proxy: http://localhost:3000/grafana
+- Metrics: http://localhost:3001/metrics
 
-## Core Commands
+Stop with `docker compose down` (add `-v` to drop data).
 
-```bash
-# Start
-cp .env.example .env && docker compose up -d --build
+## Scenarios
 
-# Health check
-curl http://localhost:3001/api/health
-curl http://localhost:3001/metrics | head -n 20
+Each scenario exercises a different signal path. Every run is persisted, counted and logged, including the failing ones.
 
-# Stop
-docker compose down
+| Scenario | HTTP | What you see |
+|---|---|---|
+| `success` | 200 | green run, `info` log, counter + latency |
+| `validation_error` | 400 | yellow run, `warn` log, Sentry breadcrumb |
+| `system_error` | 500 | red run, `error` log, one Sentry exception with scenario tags and a correlation id |
+| `slow_request` | 200 | 2-5 s latency spike in the p95 panel |
+| `teapot` | 418 | `{ "signal": 42, "message": "I'm a teapot" }`, run flagged as an easter egg |
+
+## Following one request
+
+1. Run `system_error` in the UI. A red badge appears in the history.
+2. `curl -s localhost:3001/metrics | grep scenario_runs_total` shows `{type="system_error",status="error"}` incremented.
+3. In Grafana Explore, Loki: `{app="signal-lab", scenarioType="system_error"}`. The line carries `scenarioId`, `duration`, `sentryEventId` and `sentryCorrelationId`.
+4. In Sentry, search for that correlation id. With `SENTRY_DSN` set, `scripts/sentry-demo-check.sh` sends a uniquely fingerprinted test event and prints its id.
+
+## Signal contract
+
+| Signal | Shape |
+|---|---|
+| `scenario_runs_total` | counter, `type`, `status` |
+| `scenario_run_duration_seconds` | histogram, `type` |
+| `http_requests_total` | counter, `method`, `path`, `status_code` |
+| `http_request_duration_seconds` | histogram, `method`, `path`, `status_code` |
+| Logs | one JSON object per line: `timestamp`, `level`, `message`, `scenarioType`, `scenarioId`, `duration`, `error` |
+| Sentry | `system_error` and unexpected 5xx, each reported exactly once |
+
+Design decisions worth calling out:
+
+- **Single write path.** All scenarios go through `ScenariosService.persistRun`, which writes the row and records the metrics together, so no branch can be persisted without being counted.
+- **Bounded label cardinality.** HTTP metrics are labelled with the Express route template (`/api/scenarios/runs`), never the raw URL; unknown routes collapse into `unmatched`.
+- **No duplicate Sentry events.** Deliberate failures report themselves with context and throw an `HttpException`; the global filter only captures errors nobody handled.
+- **Logs as data.** Promtail parses each JSON line and promotes only low-cardinality fields (`level`, `scenarioType`) to Loki labels.
+
+## Project layout
+
+```text
+apps/
+  backend/     NestJS: scenarios, observability (metrics, logging, HTTP middleware), Prisma, exception filter
+  frontend/    Next.js App Router: run form, history, observability links
+prisma/        schema and migrations (single source of truth)
+monitoring/    Prometheus, Loki, Promtail, Grafana provisioning + dashboard
+prds/          product specs, also input for the orchestrator
+scripts/       Sentry verification
+.claude/       Claude Code project layer
+CLAUDE.md      project memory for Claude Code
 ```
 
-## Evidence Pack
+## Claude Code layer
 
-Use these files for a fast, auditable validation path:
+Opening the repo in Claude Code gives the agent the context and guardrails a new team member would need.
 
-- Observability smoke run: `evidence/verification/observability-smoke.md`
-- Startup reliability snapshot: `evidence/verification/startup-dx.md`
-- Marketplace skills linkage: `evidence/marketplace/connection-evidence.md`
-- Orchestrator context sample: `evidence/orchestrator/prd-002-context.json`
-- Orchestrator execution report: `evidence/orchestrator/prd-002-report.md`
-- Proof capture guide: `evidence/proof/README.md`
-- Proof bundle index: `evidence/proof/index.md`
-- Sentry check playbook: `evidence/verification/sentry-check-playbook.md`
-- Sentry demo run evidence: `evidence/verification/sentry-demo-check.md`
+| Piece | Location | Role |
+|---|---|---|
+| Project memory | `CLAUDE.md` | What the system is, commands, the signal contract |
+| Rules | `.claude/rules/` | Stack, observability, Prisma, frontend, error handling; path-scoped so each loads only when relevant files are touched |
+| Skills | `.claude/skills/` | `observability`, `nest-endpoint`, `shadcn-form`, `prd-orchestrator` |
+| Commands | `.claude/commands/` | `/add-endpoint`, `/check-obs`, `/health-check`, `/run-prd` |
+| Subagents | `.claude/agents/` | `implementer` (edits one atomic task), `reviewer` (read-only verdict) |
+| Hooks | `.claude/settings.json` | After every edit, report back to the agent: schema changed without a migration; `console.*`, direct `ScenarioRun` writes or removed metrics in backend code |
 
-Optional completeness check:
+### PRD orchestrator
+
+`/run-prd prds/002_observability.md` runs a spec through seven phases: analysis, codebase scan, planning, decomposition, implementation, review, report.
+
+- The main session keeps only the plan and a state file; reading and editing happen in subagents.
+- Tasks are 5-10 minutes with exact files and an acceptance check, so at least 80% are routed to Haiku. Harder tasks, and a third attempt after two failed reviews, go to Sonnet.
+- State lives in `.execution/<id>/context.json`, written after every task. Rerunning the command resumes where it stopped and keeps the history of failed attempts.
+
+## Development
 
 ```bash
-bash scripts/check-proof-bundle.sh
+# backend
+cd apps/backend
+npm ci
+npm run prisma:generate
+npm run typecheck
+npm test                          # unit + e2e with the database mocked
+
+# frontend
+cd apps/frontend
+npm ci
+npm run build
 ```
 
-Sentry verification demo:
+The e2e suite boots the real Nest application and checks status codes per scenario, input validation, single Sentry capture per failure and metric labels.
 
-```bash
-bash scripts/sentry-demo-check.sh
-```
+## Configuration
 
-## Sentry Production-Like Setup
+All settings come from `.env` (see `.env.example`).
 
-Set these values in `.env` before running if you want real Sentry capture:
-
-- `SENTRY_DSN=<your real DSN>`
-- `SENTRY_ENABLED=true`
-- `SENTRY_ENVIRONMENT=staging` or `production`
-- `SENTRY_RELEASE=signal-lab@<version-or-commit>`
-- `SENTRY_TRACES_SAMPLE_RATE=0.2` (recommended baseline)
-- `SENTRY_PROFILES_SAMPLE_RATE=0.0` (enable only when profiling is needed)
-
-If `SENTRY_DSN` is empty or `SENTRY_ENABLED=false`, backend continues working but Sentry capture is skipped.
-
-## Scenario Types
-
-- `success`: returns 200, creates completed run, logs info, increments metrics
-- `validation_error`: returns 400, creates validation_error run, logs warn, increments metrics
-- `system_error`: returns 500, creates error run, logs error, increments metrics, captures Sentry exception
-- `slow_request`: adds artificial 2-5s delay, then success flow
-- `teapot` (bonus): returns 418 with `{ "signal": 42, "message": "I'm a teapot" }`, stores metadata easter flag
-
-## 5-Minute Observability Verification
-
-1. Open http://localhost:3000 and run `success` once.
-2. Run `system_error` once.
-3. Verify metrics: http://localhost:3001/metrics and confirm `scenario_runs_total` changed.
-4. Open Grafana: http://localhost:3100.
-5. Open dashboard `Signal Lab Dashboard` and confirm all panels show data.
-6. In Grafana Explore, select Loki and run query `{app="signal-lab"}`.
-7. Verify a `system_error` exception appears in your Sentry project dashboard (requires real DSN in `.env`).
-8. Cross-check expected outputs in `evidence/verification/observability-smoke.md`.
-
-## 15-Minute Interviewer Walkthrough
-
-1. Clone repo and run startup command from this README.
-2. Verify API and UI health endpoints.
-3. Trigger scenarios from UI and inspect Run History.
-4. Confirm Prometheus metrics endpoint output.
-5. Confirm Grafana dashboard and Loki logs.
-6. Inspect `.cursor/` artifacts (rules, skills, commands, hooks, orchestrator).
-7. Run orchestrator command flow using `prds/` input and verify `.execution/<timestamp>/context.json` behavior.
-8. Compare runtime outcomes with the `evidence/` bundle.
-
-## Cursor AI Layer
-
-See `.cursor/README.md` for full details.
-
-Includes:
-
-- 5 scoped rules (`.cursor/rules/`)
-- 4 custom skills including orchestrator (`.cursor/skills/`)
-- 5 reusable commands (`.cursor/commands/`)
-- 2 hooks with safety checks (`.cursor/hooks/`)
-- 6 marketplace skills rationale (`.cursor/marketplace-skills.md`)
-
-## Orchestrator Skill
-
-Primary file: `.cursor/skills/signal-lab-orchestrator/SKILL.md`
-
-Supporting files:
-
-- `.cursor/skills/signal-lab-orchestrator/COORDINATION.md`
-- `.cursor/skills/signal-lab-orchestrator/EXAMPLE.md`
-
-Expected runtime state location:
-
-- `.execution/<timestamp>/context.json`
+| Variable | Default | Notes |
+|---|---|---|
+| `SENTRY_DSN` | empty | Sentry is skipped when empty; the app keeps working |
+| `NODE_ENV` | `development` | In development each `system_error` gets its own Sentry issue; otherwise they group into one |
+| `SENTRY_ENVIRONMENT` | `development` | Environment tag on Sentry events |
+| `SENTRY_TRACES_SAMPLE_RATE` | `1.0` | Lower it outside local use |
+| `DATABASE_URL` | compose Postgres | |
+| `LOG_FILE_PATH` | `/var/log/signal-lab/backend.log` | Shared volume read by Promtail |
+| `GRAFANA_ADMIN_USER` / `GRAFANA_ADMIN_PASSWORD` | `admin` / `admin` | Change before exposing Grafana |
 
 ## Troubleshooting
 
-- If backend cannot connect to database, verify `DATABASE_URL` in `.env`.
-- If Grafana has no logs, check `promtail` and `backend` container logs.
-- If Sentry is empty, verify `SENTRY_DSN` is a real DSN (not placeholder).
-- If Prisma migration fails, run:
-
-```bash
-docker compose exec backend npm run prisma:migrate
-```
-
-## Optional Reset
-
-```bash
-docker compose down -v
-docker compose up -d --build
-```
+- **Backend cannot reach the database**: check `DATABASE_URL` and `docker compose logs postgres`.
+- **No logs in Loki**: `docker compose logs promtail`; the backend must write to the shared `signal_lab_logs` volume.
+- **Empty Sentry**: `SENTRY_DSN` must be a real DSN; run `scripts/sentry-demo-check.sh`.
+- **Clean slate**: `docker compose down -v && docker compose up -d --build`.
