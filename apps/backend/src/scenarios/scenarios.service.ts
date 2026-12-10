@@ -3,6 +3,7 @@ import {
 	Injectable,
 	InternalServerErrorException,
 } from "@nestjs/common";
+import { Prisma } from "@prisma/client";
 import * as Sentry from "@sentry/node";
 
 import { LoggingService } from "../observability/logging.service";
@@ -14,6 +15,23 @@ type ScenarioResponse = {
 	statusCode: number;
 	body: Record<string, unknown>;
 };
+
+export type ScenarioStatus =
+	| "completed"
+	| "validation_error"
+	| "error"
+	| "teapot";
+
+type PersistOptions = {
+	error?: string;
+	metadata?: Prisma.InputJsonObject;
+};
+
+const VALIDATION_ERROR_MESSAGE = "Validation failed: demo scenario triggered.";
+const SYSTEM_ERROR_MESSAGE = "Simulated system failure.";
+const SLOW_REQUEST_MIN_MS = 2000;
+const SLOW_REQUEST_JITTER_MS = 3000;
+const MAX_HISTORY_LIMIT = 20;
 
 @Injectable()
 export class ScenariosService {
@@ -28,22 +46,16 @@ export class ScenariosService {
 		const name = dto.name?.trim() || null;
 
 		if (dto.type === "validation_error") {
-			const duration = Date.now() - startedAt;
-			const run = await this.prisma.scenarioRun.create({
-				data: {
-					type: dto.type,
-					status: "validation_error",
-					duration,
-					error: "Validation failed: demo scenario triggered.",
-					metadata: name ? { name } : undefined,
-				},
-			});
-
-			this.metricsService.recordScenarioRun(
+			const { run, duration } = await this.persistRun(
 				dto.type,
 				"validation_error",
-				duration,
+				startedAt,
+				{
+					error: VALIDATION_ERROR_MESSAGE,
+					metadata: this.nameMetadata(name),
+				},
 			);
+
 			Sentry.addBreadcrumb({
 				category: "validation",
 				message: "Validation error scenario executed",
@@ -54,27 +66,23 @@ export class ScenariosService {
 				scenarioType: dto.type,
 				scenarioId: run.id,
 				duration,
-				error: "Validation failed: demo scenario triggered.",
+				error: VALIDATION_ERROR_MESSAGE,
 			});
 
-			throw new BadRequestException(
-				"Validation failed: demo scenario triggered.",
-			);
+			throw new BadRequestException(VALIDATION_ERROR_MESSAGE);
 		}
 
 		if (dto.type === "system_error") {
-			const duration = Date.now() - startedAt;
-			const run = await this.prisma.scenarioRun.create({
-				data: {
-					type: dto.type,
-					status: "error",
-					duration,
-					error: "Simulated system failure.",
-					metadata: name ? { name } : undefined,
+			const { run, duration } = await this.persistRun(
+				dto.type,
+				"error",
+				startedAt,
+				{
+					error: SYSTEM_ERROR_MESSAGE,
+					metadata: this.nameMetadata(name),
 				},
-			});
+			);
 
-			this.metricsService.recordScenarioRun(dto.type, "error", duration);
 			const correlationId = `system-error-${run.id}-${Date.now()}`;
 			const scenarioError = new Error(
 				`Simulated system error from ScenarioService. correlationId=${correlationId}`,
@@ -124,26 +132,27 @@ export class ScenariosService {
 		}
 
 		if (dto.type === "slow_request") {
-			await this.sleep(2000 + Math.floor(Math.random() * 3000));
+			await this.sleep(
+				SLOW_REQUEST_MIN_MS +
+					Math.floor(Math.random() * SLOW_REQUEST_JITTER_MS),
+			);
 			return this.completeSuccessfulRun(dto.type, startedAt, name);
 		}
 
 		if (dto.type === "teapot") {
-			const duration = Date.now() - startedAt;
-			const run = await this.prisma.scenarioRun.create({
-				data: {
-					type: dto.type,
-					status: "teapot",
-					duration,
+			const { run, duration } = await this.persistRun(
+				dto.type,
+				"teapot",
+				startedAt,
+				{
 					metadata: {
 						easter: true,
 						signal: 42,
 						...(name ? { name } : {}),
 					},
 				},
-			});
+			);
 
-			this.metricsService.recordScenarioRun(dto.type, "teapot", duration);
 			this.loggingService.warn("Teapot scenario executed.", {
 				scenarioType: dto.type,
 				scenarioId: run.id,
@@ -162,10 +171,10 @@ export class ScenariosService {
 		return this.completeSuccessfulRun(dto.type, startedAt, name);
 	}
 
-	async findLatest(limit = 20) {
+	async findLatest(limit = MAX_HISTORY_LIMIT) {
 		const normalizedLimit = Number.isFinite(limit)
-			? Math.min(Math.max(limit, 1), 20)
-			: 20;
+			? Math.min(Math.max(Math.trunc(limit), 1), MAX_HISTORY_LIMIT)
+			: MAX_HISTORY_LIMIT;
 		return this.prisma.scenarioRun.findMany({
 			orderBy: { createdAt: "desc" },
 			take: normalizedLimit,
@@ -235,17 +244,13 @@ export class ScenariosService {
 		startedAt: number,
 		name: string | null,
 	): Promise<ScenarioResponse> {
-		const duration = Date.now() - startedAt;
-		const run = await this.prisma.scenarioRun.create({
-			data: {
-				type,
-				status: "completed",
-				duration,
-				metadata: name ? { name } : undefined,
-			},
-		});
+		const { run, duration } = await this.persistRun(
+			type,
+			"completed",
+			startedAt,
+			{ metadata: this.nameMetadata(name) },
+		);
 
-		this.metricsService.recordScenarioRun(type, "completed", duration);
 		this.loggingService.info("Scenario run completed.", {
 			scenarioType: type,
 			scenarioId: run.id,
@@ -262,6 +267,35 @@ export class ScenariosService {
 				duration,
 			},
 		};
+	}
+
+	/**
+	 * Single write path for a finished run: every scenario is persisted and counted
+	 * in Prometheus here, so no branch can forget either signal.
+	 */
+	private async persistRun(
+		type: string,
+		status: ScenarioStatus,
+		startedAt: number,
+		options: PersistOptions = {},
+	) {
+		const duration = Date.now() - startedAt;
+		const run = await this.prisma.scenarioRun.create({
+			data: {
+				type,
+				status,
+				duration,
+				error: options.error,
+				metadata: options.metadata,
+			},
+		});
+
+		this.metricsService.recordScenarioRun(type, status, duration);
+		return { run, duration };
+	}
+
+	private nameMetadata(name: string | null): Prisma.InputJsonObject | undefined {
+		return name ? { name } : undefined;
 	}
 
 	private async sleep(ms: number): Promise<void> {

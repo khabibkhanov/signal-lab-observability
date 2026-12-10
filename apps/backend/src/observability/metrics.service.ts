@@ -14,6 +14,9 @@ export class MetricsService {
 	private readonly httpRequestsTotal: Counter<
 		"method" | "path" | "status_code"
 	>;
+	private readonly httpRequestDurationSeconds: Histogram<
+		"method" | "path" | "status_code"
+	>;
 
 	constructor() {
 		collectDefaultMetrics({
@@ -42,6 +45,14 @@ export class MetricsService {
 			labelNames: ["method", "path", "status_code"],
 			registers: [this.registry],
 		});
+
+		this.httpRequestDurationSeconds = new Histogram({
+			name: "http_request_duration_seconds",
+			help: "HTTP request duration in seconds by method, path, and status code",
+			labelNames: ["method", "path", "status_code"],
+			buckets: [0.01, 0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10],
+			registers: [this.registry],
+		});
 	}
 
 	recordScenarioRun(type: string, status: string, durationMs: number): void {
@@ -49,17 +60,23 @@ export class MetricsService {
 		this.scenarioRunDurationSeconds.observe({ type }, durationMs / 1000);
 	}
 
+	/**
+	 * `path` must be a route template (e.g. `/api/scenarios/run`), never the raw URL,
+	 * otherwise every distinct id or query string becomes a new Prometheus series.
+	 */
 	recordHttpRequest(
 		method: string,
 		path: string,
 		statusCode: string,
-		_durationMs: number,
+		durationMs: number,
 	): void {
-		this.httpRequestsTotal.inc({
+		const labels = {
 			method: method.toUpperCase(),
 			path,
 			status_code: statusCode,
-		});
+		};
+		this.httpRequestsTotal.inc(labels);
+		this.httpRequestDurationSeconds.observe(labels, durationMs / 1000);
 	}
 
 	getContentType(): string {

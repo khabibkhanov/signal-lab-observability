@@ -45,7 +45,9 @@ export class HttpExceptionFilter implements ExceptionFilter {
 			message = exception.message;
 		}
 
-		if (status >= 500) {
+		// HttpExceptions are thrown deliberately and their callers report them to Sentry with
+		// richer context (see ScenariosService). Capturing them here as well would duplicate events.
+		if (status >= 500 && !(exception instanceof HttpException)) {
 			Sentry.withScope((scope) => {
 				scope.setTag("http.status_code", String(status));
 				scope.setTag("http.method", request.method);
@@ -58,13 +60,21 @@ export class HttpExceptionFilter implements ExceptionFilter {
 			});
 		}
 
-		this.loggingService.error("Unhandled request exception.", {
+		// Keyed as `error` (log contract field); a `message` key would overwrite the log line's own message.
+		const logPayload = {
 			method: request.method,
 			path: request.url,
 			status,
-			message,
-			stack: exception instanceof Error ? exception.stack : undefined,
-		});
+			error: message,
+		};
+		if (status >= 500) {
+			this.loggingService.error("Request failed with server error.", {
+				...logPayload,
+				stack: exception instanceof Error ? exception.stack : undefined,
+			});
+		} else {
+			this.loggingService.warn("Request rejected.", logPayload);
+		}
 
 		response.status(status).json({
 			statusCode: status,

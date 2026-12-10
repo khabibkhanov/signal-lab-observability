@@ -134,6 +134,9 @@ services:
         environment:
             GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
             GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+            # Served under /grafana so the Next.js rewrite at localhost:3000/grafana loads assets correctly.
+            GF_SERVER_ROOT_URL: "%(protocol)s://%(domain)s:%(http_port)s/grafana/"
+            GF_SERVER_SERVE_FROM_SUB_PATH: "true"
         ports:
             - "3100:3000"
         volumes:

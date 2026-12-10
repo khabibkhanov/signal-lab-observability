@@ -4,10 +4,10 @@ import { RequestMethod, ValidationPipe } from "@nestjs/common";
 import { NestFactory } from "@nestjs/core";
 import { DocumentBuilder, SwaggerModule } from "@nestjs/swagger";
 import * as Sentry from "@sentry/node";
-import { NextFunction, Request, Response } from "express";
 
 import { AppModule } from "./app.module";
 import { HttpExceptionFilter } from "./common/filters/http-exception.filter";
+import { createHttpMetricsMiddleware } from "./observability/http-metrics.middleware";
 import { LoggingService } from "./observability/logging.service";
 import { MetricsService } from "./observability/metrics.service";
 
@@ -70,20 +70,7 @@ async function bootstrap() {
 		}),
 	);
 
-	app.use((req: Request, res: Response, next: NextFunction) => {
-		const start = process.hrtime.bigint();
-		res.on("finish", () => {
-			const durationMs =
-				Number(process.hrtime.bigint() - start) / 1_000_000;
-			metricsService.recordHttpRequest(
-				req.method,
-				req.path,
-				String(res.statusCode),
-				durationMs,
-			);
-		});
-		next();
-	});
+	app.use(createHttpMetricsMiddleware(metricsService));
 
 	app.useGlobalFilters(new HttpExceptionFilter(loggingService));
 
