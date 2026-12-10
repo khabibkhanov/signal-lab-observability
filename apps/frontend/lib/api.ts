@@ -6,6 +6,9 @@ import {
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:3001";
 
+// The teapot scenario answers 418 on purpose; it is an expected outcome, not a failure.
+const HTTP_TEAPOT = 418;
+
 export async function runScenario(
 	payload: RunScenarioPayload,
 ): Promise<RunScenarioResponse> {
@@ -23,7 +26,7 @@ export async function runScenario(
 		message?: string | string[];
 	};
 
-	if (!response.ok) {
+	if (!response.ok && response.status !== HTTP_TEAPOT) {
 		const message = Array.isArray(data.message)
 			? data.message.join(", ")
 			: data.message;

@@ -5,7 +5,7 @@ const nextConfig = {
 		return [
 			{
 				source: "/grafana/:path*",
-				destination: `${process.env.GRAFANA_INTERNAL_URL ?? "http://grafana:3000"}/:path*`,
+				destination: `${process.env.GRAFANA_INTERNAL_URL ?? "http://grafana:3000"}/grafana/:path*`,
 			},
 		];
 	},

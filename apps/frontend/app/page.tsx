@@ -122,7 +122,7 @@ export default function HomePage() {
 					<CardHeader>
 						<CardTitle>Run Scenario</CardTitle>
 						<CardDescription>
-							React Hook Form + TanStack Query mutation
+							Pick a scenario and watch the signals it emits.
 						</CardDescription>
 					</CardHeader>
 					<CardContent>
@@ -253,7 +253,7 @@ export default function HomePage() {
 					<CardHeader>
 						<CardTitle>Observability Links</CardTitle>
 						<CardDescription>
-							Use these targets during verification walkthrough.
+							Where each signal lands after a run.
 						</CardDescription>
 					</CardHeader>
 					<CardContent>
@@ -283,7 +283,7 @@ export default function HomePage() {
 							<li>
 								<a
 									className="inline-flex items-center gap-1 underline decoration-dotted"
-									href="http://localhost:3100"
+									href="http://localhost:3100/grafana/"
 									rel="noreferrer"
 									target="_blank"
 								>
