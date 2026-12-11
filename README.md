@@ -1,5 +1,8 @@
 # Signal Lab
 
+[![CI](https://github.com/khabibkhanov/signal-lab-observability/actions/workflows/ci.yml/badge.svg)](https://github.com/khabibkhanov/signal-lab-observability/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 A small full-stack system built to make observability tangible. Click a button, and the request shows up as a database row, a Prometheus series, a structured log line in Loki and, when it fails, a Sentry event with the same correlation id. Grafana puts the metrics and logs on one screen.
 
 The repository also ships a **Claude Code project layer**: rules, skills, commands, subagents and hooks that let an AI coding agent extend the system without breaking its signal contract, plus an orchestrator that turns a spec into small tasks executed mostly by a small model.
@@ -157,3 +160,7 @@ All settings come from `.env` (see `.env.example`).
 - **No logs in Loki**: `docker compose logs promtail`; the backend must write to the shared `signal_lab_logs` volume.
 - **Empty Sentry**: `SENTRY_DSN` must be a real DSN; run `scripts/sentry-demo-check.sh`.
 - **Clean slate**: `docker compose down -v && docker compose up -d --build`.
+
+## License
+
+[MIT](LICENSE)
